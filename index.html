@@ -1,0 +1,478 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Mini Battle Royale - Full Working Version</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #111; font-family: 'Segoe UI', sans-serif; user-select: none; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    #hud {
+      position: absolute; bottom: 20px; left: 20px; right: 20px;
+      display: flex; justify-content: space-between; align-items: flex-end;
+      color: white; text-shadow: 1px 1px 3px black; pointer-events: none;
+    }
+    .panel { background: rgba(0, 0, 0, 0.65); padding: 12px 18px; border-radius: 8px; }
+    #hp-bar-bg { width: 220px; height: 18px; background: #333; border-radius: 4px; overflow: hidden; margin-top: 5px; }
+    #hp-bar { width: 100%; height: 100%; background: #2ecc71; }
+    #inventory { display: flex; gap: 8px; }
+    .slot {
+      width: 95px; height: 65px; border: 2px solid #777; border-radius: 6px;
+      background: rgba(0,0,0,0.65); display: flex; flex-direction: column;
+      justify-content: center; align-items: center; font-size: 12px; text-align: center;
+    }
+    .slot.active { border-color: #f1c40f; transform: scale(1.06); }
+    #controls-help {
+      position: absolute; top: 15px; left: 15px; color: white; font-size: 13px;
+      background: rgba(0,0,0,0.6); padding: 10px; border-radius: 6px; pointer-events: none;
+    }
+    #prompt {
+      position: absolute; top: 58%; left: 50%; transform: translate(-50%, -50%);
+      color: #f1c40f; font-weight: bold; font-size: 18px; text-shadow: 1px 1px 4px black;
+      display: none; pointer-events: none;
+    }
+    #end-banner {
+      position: absolute; inset: 0; background: rgba(0,0,0,0.8); color: white;
+      display: none; flex-direction: column; justify-content: center; align-items: center;
+      text-align: center; z-index: 10;
+    }
+  </style>
+</head>
+<body>
+
+<div id="end-banner">
+  <h1 id="end-title">GAME OVER</h1>
+  <button onclick="location.reload()" style="padding:12px 28px; font-size:18px; cursor:pointer; background:#f1c40f; border:none; border-radius:6px; font-weight:bold;">Play Again</button>
+</div>
+
+<div id="controls-help">
+  <b>[WASD]</b> Move | <b>[Arrows / Mouse Edges]</b> Turn<br>
+  <b>[Click / Space]</b> Pickaxe / Shoot / Build<br>
+  <b>[E]</b> Open Chest / Pickup Gun<br>
+  <b>[1]</b> Pickaxe | <b>[2]</b> Gun | <b>[3]</b> Wall (10 Wood)
+</div>
+
+<div id="prompt">Press [E] to Interact</div>
+
+<div id="hud">
+  <div class="panel">
+    <div>HP: <span id="hp-text">100</span> | Wood: <span id="wood-text">30</span> | Enemies: <span id="enemies-text">0</span></div>
+    <div id="hp-bar-bg"><div id="hp-bar"></div></div>
+  </div>
+  <div id="inventory">
+    <div class="slot active" id="slot-1"><b>[1]</b><br>Pickaxe</div>
+    <div class="slot" id="slot-2"><b>[2]</b><br><span id="gun-name">Empty</span></div>
+    <div class="slot" id="slot-3"><b>[3]</b><br>Wall (10)</div>
+  </div>
+</div>
+
+<canvas id="game"></canvas>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+function resize() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+const RARITIES = [
+  { name: 'Common', color: '#95a5a6', dmg: 18, cooldown: 0.30 },
+  { name: 'Uncommon', color: '#2ecc71', dmg: 24, cooldown: 0.26 },
+  { name: 'Rare', color: '#3498db', dmg: 30, cooldown: 0.22 },
+  { name: 'Epic', color: '#9b59b6', dmg: 38, cooldown: 0.18 },
+  { name: 'Legendary', color: '#f1c40f', dmg: 48, cooldown: 0.15 }
+];
+
+const MAP_SIZE = 32;
+const map = [];
+const tileHP = {};
+
+for (let y = 0; y < MAP_SIZE; y++) {
+  map[y] = [];
+  for (let x = 0; x < MAP_SIZE; x++) {
+    map[y][x] = (x === 0 || y === 0 || x === MAP_SIZE - 1 || y === MAP_SIZE - 1) ? 1 : 0;
+  }
+}
+
+function setTile(x, y, type, hp) {
+  map[y][x] = type;
+  tileHP[x + ',' + y] = hp;
+}
+
+for (let i = 0; i < 65; i++) {
+  const x = 2 + Math.floor(Math.random() * (MAP_SIZE - 4));
+  const y = 2 + Math.floor(Math.random() * (MAP_SIZE - 4));
+  if (Math.hypot(x - 16, y - 16) < 4) continue;
+  setTile(x, y, 2, 90);
+}
+
+for (let i = 0; i < 14; i++) {
+  const x = 3 + Math.floor(Math.random() * (MAP_SIZE - 6));
+  const y = 3 + Math.floor(Math.random() * (MAP_SIZE - 6));
+  if (Math.hypot(x - 16, y - 16) < 5) continue;
+  setTile(x, y, 3, 120);
+  if (map[y][x + 1] === 0) setTile(x + 1, y, 3, 120);
+}
+
+const chests = [];
+const loot = [];
+const enemies = [];
+const bullets = [];
+
+for (let i = 0; i < 14; i++) {
+  let cx, cy;
+  do {
+    cx = 2 + Math.random() * (MAP_SIZE - 4);
+    cy = 2 + Math.random() * (MAP_SIZE - 4);
+  } while (map[Math.floor(cy)][Math.floor(cx)] !== 0 || Math.hypot(cx - 16, cy - 16) < 3);
+  chests.push({ x: cx, y: cy, opened: false });
+}
+
+for (let i = 0; i < 8; i++) {
+  let ex, ey;
+  do {
+    ex = 3 + Math.random() * (MAP_SIZE - 6);
+    ey = 3 + Math.random() * (MAP_SIZE - 6);
+  } while (map[Math.floor(ey)][Math.floor(ex)] !== 0 || Math.hypot(ex - 16, ey - 16) < 7);
+  enemies.push({ x: ex, y: ey, hp: 100, gun: null, lastShot: 0 });
+}
+
+let gameOver = false;
+const player = {
+  x: 16.5, y: 16.5, angle: 0,
+  hp: 100, wood: 30, slot: 1, gun: null,
+  lastShot: 0, swingAnim: 0
+};
+
+const keys = {};
+let mouseNormX = 0;
+let mouseActive = false;
+
+document.addEventListener('keydown', (e) => {
+  keys[e.code] = true;
+  if (e.code === 'Digit1') selectSlot(1);
+  if (e.code === 'Digit2') selectSlot(2);
+  if (e.code === 'Digit3') selectSlot(3);
+  if (e.code === 'KeyE') interact();
+  if (e.code === 'Space' && !gameOver) primaryAction();
+});
+document.addEventListener('keyup', (e) => keys[e.code] = false);
+
+document.addEventListener('mousemove', (e) => {
+  mouseActive = true;
+  mouseNormX = (e.clientX / window.innerWidth) * 2 - 1;
+});
+
+canvas.addEventListener('mousedown', (e) => {
+  if (!gameOver && e.button === 0) primaryAction();
+});
+
+function selectSlot(s) {
+  player.slot = s;
+  document.querySelectorAll('.slot').forEach((el, i) => el.classList.toggle('active', i + 1 === s));
+}
+
+function primaryAction() {
+  player.swingAnim = 1;
+  const dirX = Math.cos(player.angle);
+  const dirY = Math.sin(player.angle);
+
+  if (player.slot === 1) {
+    for (let d = 0.6; d <= 1.8; d += 0.3) {
+      const tx = Math.floor(player.x + dirX * d);
+      const ty = Math.floor(player.y + dirY * d);
+      if (map[ty] && map[ty][tx] >= 2) {
+        const key = tx + ',' + ty;
+        tileHP[key] -= 35;
+        if (tileHP[key] <= 0) {
+          player.wood += (map[ty][tx] === 2) ? 25 : 15;
+          map[ty][tx] = 0;
+        }
+        break;
+      }
+    }
+  } else if (player.slot === 2 && player.gun) {
+    const now = performance.now() / 1000;
+    if (now - player.lastShot < player.gun.cooldown) return;
+    player.lastShot = now;
+    bullets.push({
+      x: player.x + dirX * 0.4,
+      y: player.y + dirY * 0.4,
+      vx: dirX * 18,
+      vy: dirY * 18,
+      dmg: player.gun.dmg,
+      color: player.gun.color,
+      fromPlayer: true,
+      life: 1.5
+    });
+  } else if (player.slot === 3) {
+    if (player.wood < 10) return;
+    const tx = Math.floor(player.x + dirX * 1.5);
+    const ty = Math.floor(player.y + dirY * 1.5);
+    if (map[ty] && map[ty][tx] === 0 && (tx !== Math.floor(player.x) || ty !== Math.floor(player.y))) {
+      player.wood -= 10;
+      setTile(tx, ty, 4, 150);
+    }
+  }
+}
+
+function interact() {
+  for (const c of chests) {
+    if (!c.opened && Math.hypot(c.x - player.x, c.y - player.y) < 1.8) {
+      c.opened = true;
+      player.wood += 15;
+      const r = RARITIES[Math.floor(Math.random() * RARITIES.length)];
+      loot.push({ x: c.x, y: c.y, rarity: r });
+      return;
+    }
+  }
+  for (let i = loot.length - 1; i >= 0; i--) {
+    const item = loot[i];
+    if (Math.hypot(item.x - player.x, item.y - player.y) < 1.8) {
+      const old = player.gun;
+      player.gun = item.rarity;
+      loot.splice(i, 1);
+      if (old) loot.push({ x: player.x, y: player.y, rarity: old });
+      selectSlot(2);
+      return;
+    }
+  }
+}
+
+let lastTime = performance.now();
+
+function loop(now) {
+  requestAnimationFrame(loop);
+  const dt = Math.min((now - lastTime) / 1000, 0.1);
+  lastTime = now;
+
+  if (!gameOver) {
+    if (keys['ArrowLeft']) player.angle -= 2.4 * dt;
+    if (keys['ArrowRight']) player.angle += 2.4 * dt;
+    if (mouseActive && Math.abs(mouseNormX) > 0.15) {
+      const strength = (Math.abs(mouseNormX) - 0.15) / 0.85;
+      player.angle += Math.sign(mouseNormX) * strength * 2.6 * dt;
+    }
+
+    let moveX = 0, moveY = 0;
+    const cos = Math.cos(player.angle), sin = Math.sin(player.angle);
+    if (keys['KeyW']) { moveX += cos; moveY += sin; }
+    if (keys['KeyS']) { moveX -= cos; moveY -= sin; }
+    if (keys['KeyD']) { moveX -= sin; moveY += cos; }
+    if (keys['KeyA']) { moveX += sin; moveY -= cos; }
+
+    const len = Math.hypot(moveX, moveY);
+    if (len > 0) {
+      const stepX = (moveX / len) * 5.2 * dt;
+      const stepY = (moveY / len) * 5.2 * dt;
+      if (map[Math.floor(player.y)][Math.floor(player.x + stepX)] === 0) player.x += stepX;
+      if (map[Math.floor(player.y + stepY)][Math.floor(player.x)] === 0) player.y += stepY;
+    }
+
+    if (player.swingAnim > 0) player.swingAnim = Math.max(0, player.swingAnim - dt * 5);
+
+    let near = false;
+    for (const c of chests) if (!c.opened && Math.hypot(c.x - player.x, c.y - player.y) < 1.8) near = true;
+    for (const l of loot) if (Math.hypot(l.x - player.x, l.y - player.y) < 1.8) near = true;
+    document.getElementById('prompt').style.display = near ? 'block' : 'none';
+
+    for (let i = bullets.length - 1; i >= 0; i--) {
+      const b = bullets[i];
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.life -= dt;
+
+      let hit = false;
+      const tx = Math.floor(b.x), ty = Math.floor(b.y);
+      if (map[ty] && map[ty][tx] > 0) {
+        if (map[ty][tx] >= 2) {
+          const k = tx + ',' + ty;
+          tileHP[k] -= b.dmg;
+          if (tileHP[k] <= 0) map[ty][tx] = 0;
+        }
+        hit = true;
+      }
+
+      if (!hit && b.fromPlayer) {
+for (let j = enemies.length - 1; j >= 0; j--) {
+const en = enemies[j];
+if (Math.hypot(en.x - b.x, en.y - b.y) < 0.55) {
+en.hp -= b.dmg;
+hit = true;
+if (en.hp <= 0) {
+if (en.gun) loot.push({ x: en.x, y: en.y, rarity: en.gun });
+enemies.splice(j, 1);
+}
+break;
+}
+}
+} else if (!hit && !b.fromPlayer) {
+if (Math.hypot(player.x - b.x, player.y - b.y) < 0.45) {
+player.hp = Math.max(0, player.hp - b.dmg);
+hit = true;
+if (player.hp === 0) {
+gameOver = true;
+document.getElementById('end-title').innerText = 'ELIMINATED!';
+document.getElementById('end-banner').style.display = 'flex';
+}
+}
+}
+if (hit || b.life <= 0) bullets.splice(i, 1);
+}
+const sec = now / 1000;
+for (const en of enemies) {
+const distP = Math.hypot(player.x - en.x, player.y - en.y);
+if (!en.gun) {
+let target = loot[0] || chests.find(c => !c.opened);
+if (target) {
+const dx = target.x - en.x, dy = target.y - en.y;
+const d = Math.hypot(dx, dy);
+if (d > 0.7) {
+const mx = (dx / d) * 3.0 * dt, my = (dy / d) * 3.0 * dt;
+if (map[Math.floor(en.y)][Math.floor(en.x + mx)] === 0) en.x += mx;
+if (map[Math.floor(en.y + my)][Math.floor(en.x)] === 0) en.y += my;
+} else {
+if (loot.includes(target)) {
+en.gun = target.rarity;
+loot.splice(loot.indexOf(target), 1);
+} else if (!target.opened) {
+target.opened = true;
+en.gun = RARITIES[Math.floor(Math.random() * RARITIES.length)];
+}
+}
+}
+} else if (distP < 14) {
+const dx = player.x - en.x, dy = player.y - en.y;
+if (distP > 4.5) {
+const mx = (dx / distP) * 2.5 * dt, my = (dy / distP) * 2.5 * dt;
+if (map[Math.floor(en.y)][Math.floor(en.x + mx)] === 0) en.x += mx;
+if (map[Math.floor(en.y + my)][Math.floor(en.x)] === 0) en.y += my;
+}
+if (sec - en.lastShot > en.gun.cooldown * 3.2) {
+en.lastShot = sec;
+const aim = Math.atan2(dy, dx) + (Math.random() - 0.5) * 0.15;
+bullets.push({
+x: en.x, y: en.y,
+vx: Math.cos(aim) * 14, vy: Math.sin(aim) * 14,
+dmg: en.gun.dmg * 0.5, color: en.gun.color,
+fromPlayer: false, life: 1.5
+});
+}
+}
+}
+if (enemies.length === 0) {
+gameOver = true;
+document.getElementById('end-title').innerText = '#1 VICTORY ROYALE!';
+document.getElementById('end-banner').style.display = 'flex';
+}
+}
+render3D();
+updateHUD();
+}
+function render3D() {
+const W = canvas.width, H = canvas.height;
+ctx.fillStyle = '#7ec8e3';
+ctx.fillRect(0, 0, W, H / 2);
+ctx.fillStyle = '#3b7a57';
+ctx.fillRect(0, H / 2, W, H / 2);
+const FOV = Math.PI / 3;
+const numRays = Math.floor(W / 3);
+const zBuffer = new Array(numRays);
+for (let i = 0; i < numRays; i++) {
+const rayAngle = (player.angle - FOV / 2) + (i / numRays) * FOV;
+const rx = Math.cos(rayAngle), ry = Math.sin(rayAngle);
+let dist = 0, hitType = 0, side = 0;
+let mapX = Math.floor(player.x), mapY = Math.floor(player.y);
+const deltaDistX = Math.abs(1 / (rx || 0.0001));
+const deltaDistY = Math.abs(1 / (ry || 0.0001));
+let stepX, sideDistX, stepY, sideDistY;
+if (rx < 0) { stepX = -1; sideDistX = (player.x - mapX) * deltaDistX; }
+else { stepX = 1; sideDistX = (mapX + 1.0 - player.x) * deltaDistX; }
+if (ry < 0) { stepY = -1; sideDistY = (player.y - mapY) * deltaDistY; }
+else { stepY = 1; sideDistY = (mapY + 1.0 - player.y) * deltaDistY; }
+while (hitType === 0 && dist < 28) {
+if (sideDistX < sideDistY) {
+sideDistX += deltaDistX; mapX += stepX; side = 0;
+} else {
+sideDistY += deltaDistY; mapY += stepY; side = 1;
+}
+if (map[mapY] && map[mapY][mapX] > 0) hitType = map[mapY][mapX];
+dist = side === 0 ? (sideDistX - deltaDistX) : (sideDistY - deltaDistY);
+}
+const perpDist = Math.max(0.1, dist * Math.cos(rayAngle - player.angle));
+zBuffer[i] = perpDist;
+if (hitType > 0) {
+const wallH = Math.min(H * 1.5, H / perpDist);
+let color = '#7f8c8d';
+if (hitType === 2) color = side ? '#1e8449' : '#27ae60';
+if (hitType === 3) color = side ? '#875a36' : '#a07855';
+if (hitType === 4) color = side ? '#b9935a' : '#d2b48c';
+if (hitType === 1 && side) color = '#626567';
+ctx.fillStyle = color;
+ctx.fillRect(i * 3, (H - wallH) / 2, 3.5, wallH);
+}
+}
+const sprites = [];
+for (const c of chests) sprites.push({ x: c.x, y: c.y, color: c.opened ? '#555' : '#f39c12', size: 0.45, label: c.opened ? '' : 'CHEST' });
+for (const l of loot) sprites.push({ x: l.x, y: l.y, color: l.rarity.color, size: 0.35, label: l.rarity.name });
+for (const e of enemies) sprites.push({ x: e.x, y: e.y, color: '#e74c3c', size: 0.75, label: 'BOT (' + e.hp + ')' });
+for (const b of bullets) sprites.push({ x: b.x, y: b.y, color: b.color, size: 0.15, label: '' });
+sprites.sort((a, b) => Math.hypot(b.x - player.x, b.y - player.y) - Math.hypot(a.x - player.x, a.y - player.y));
+for (const sp of sprites) {
+const dx = sp.x - player.x, dy = sp.y - player.y;
+const dist = Math.hypot(dx, dy);
+let relAngle = Math.atan2(dy, dx) - player.angle;
+while (relAngle > Math.PI) relAngle -= Math.PI * 2;
+while (relAngle < -Math.PI) relAngle += Math.PI * 2;
+if (Math.abs(relAngle) < FOV * 0.7 && dist > 0.2) {
+const screenX = (0.5 + relAngle / FOV) * W;
+const rayIdx = Math.floor(screenX / 3);
+if (rayIdx >= 0 && rayIdx < numRays && zBuffer[rayIdx] > dist) {
+const sprH = (H / dist) * sp.size;
+const sprW = sprH * 0.7;
+ctx.fillStyle = sp.color;
+ctx.fillRect(screenX - sprW / 2, H / 2 - sprH / 2 + (H / dist) * 0.15, sprW, sprH);
+if (sp.label) {
+ctx.fillStyle = 'white';
+ctx.font = 'bold 12px sans-serif';
+ctx.textAlign = 'center';
+ctx.fillText(sp.label, screenX, H / 2 - sprH / 2);
+}
+}
+}
+}
+const bob = player.swingAnim * 45;
+ctx.fillStyle = player.slot === 1 ? '#95a5a6' : (player.slot === 2 && player.gun ? player.gun.color : '#3498db');
+ctx.fillRect(W * 0.68, H * 0.68 + bob, 90, 180);
+ctx.strokeStyle = 'white';
+ctx.lineWidth = 2;
+ctx.beginPath();
+ctx.arc(W / 2, H / 2, 7, 0, Math.PI * 2);
+ctx.stroke();
+const mmSize = 140, scale = mmSize / MAP_SIZE;
+ctx.fillStyle = 'rgba(0,0,0,0.6)';
+ctx.fillRect(W - mmSize - 15, 15, mmSize, mmSize);
+for (let y = 0; y < MAP_SIZE; y++) {
+for (let x = 0; x < MAP_SIZE; x++) {
+if (map[y][x] > 0) {
+ctx.fillStyle = map[y][x] === 2 ? '#2ecc71' : '#a07855';
+ctx.fillRect(W - mmSize - 15 + x * scale, 15 + y * scale, scale, scale);
+}
+}
+}
+ctx.fillStyle = '#3498db';
+ctx.fillRect(W - mmSize - 15 + player.x * scale - 2, 15 + player.y * scale - 2, 5, 5);
+}
+function updateHUD() {
+document.getElementById('hp-text').innerText = Math.ceil(player.hp);
+document.getElementById('hp-bar').style.width = player.hp + '%';
+document.getElementById('wood-text').innerText = player.wood;
+document.getElementById('enemies-text').innerText = enemies.length;
+const g = document.getElementById('gun-name');
+if (player.gun) { g.innerText = player.gun.name; g.style.color = player.gun.color; }
+}
+requestAnimationFrame(loop);
